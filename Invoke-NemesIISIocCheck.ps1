@@ -18,19 +18,25 @@
       5. Event logs since -Since: 4688 (w3wp.exe child processes), 4720, 4732, 4698, 7045,
          ASP.NET 1316/1309, Sysmon, Defender, PowerShell 4104
       6. Current state: processes, w3wp.exe child processes, TCP connections, DNS cache
+      7. machineKey and Exchange: where machine keys are configured (never the values), access to
+         machine keys in command lines, Exchange front-end web.config changes
 
     Deliberately NOT done: appcmd, zipping, reg save, esentutl. EDR products tend to block or flag
-    those. web.config is only searched for a .q7x handler; it is never copied.
+    those. web.config is only searched for a .q7x handler and for the presence of a <machineKey>
+    element (explicit or AutoGenerate); it is never copied and key values are never written out.
 
     Notes:
       - The script contains the search patterns itself (NEMESIIS, WScript.Shell, ...). An EDR may flag
         the script for that reason. Do not disable your EDR; coordinate with whoever manages it.
       - The script's own PowerShell script blocks are excluded from the 4104 check through a marker.
+        Its own command line (and that of HOB-TriageCollect-IIS) is ignored by the marker checks on
+        process command lines, so running the script no longer produces a Critical finding on itself.
       - A finding is an indication, not proof. A 404 does not prove anything either.
       - No warranty. Review the code before running it and validate findings yourself.
 
-    IOC list as of 2026-12-13, compiled from public reporting by Field Effect, Kaseya, Blackpoint Cyber,
-    ThreatDefence, Acronis, SANS ISC, Previdian, Spectrum, nemesiis.org and Searchlight Cyber.
+    IOC list as of 2026-12-17, compiled from public reporting by Field Effect, Kaseya, Blackpoint Cyber,
+    ThreatDefence, Acronis, SANS ISC, Previdian, Spectrum, nemesiis.org, Searchlight Cyber, Cisco Talos,
+    Elastic Security Labs, watchTowr, Huntress and Lupovis.
     See README.md for links. Hosting IPs get reassigned: an IP match is a lead, not proof.
 
     Run as local administrator in Windows PowerShell 5.1:
@@ -82,7 +88,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $ScriptMarker = 'NemesIIS-IocCheck-Self'
-$IocVersion   = '2026-12-13'
+$IocVersion   = '2026-12-17'
 $RunStart     = [datetime]::UtcNow
 $Computer     = $env:COMPUTERNAME
 if ($Since.Kind -ne [DateTimeKind]::Utc)     { $Since     = $Since.ToUniversalTime() }
@@ -124,7 +130,19 @@ $IocIPs = @(
     '211.167.49.15','211.167.49.80','216.36.117.81',
     # Spectrum / Previdian sensors (partial list)
     '192.236.152.52','188.253.112.109','47.103.211.180','69.48.229.121','69.8.136.156',
-    '92.118.204.235','146.0.236.50'
+    '92.118.204.235','146.0.236.50',
+    # Cisco Talos (updated 2026-12-10)
+    '106.54.13.23','114.66.36.40','120.199.9.131','149.104.83.63','154.66.106.155','189.105.65.64',
+    '198.200.58.21','39.109.109.18','47.97.197.89','58.87.96.44','70.34.206.199','113.44.130.39',
+    '115.231.176.128','200.125.32.10','200.125.32.102','203.91.76.102',
+    # Elastic Security Labs (2026-12-10)
+    '177.231.251.14','186.240.199.73','69.48.229.90','172.105.169.125',
+    # watchTowr (updated 2026-12-15)
+    '187.15.134.252','194.60.201.40',
+    # Lupovis (2026-12-10, stage two sources)
+    '176.65.149.159','176.65.148.91',
+    # Huntress (updated 2026-12-15)
+    '198.211.104.54'
 ) | Sort-Object -Unique
 $IocIpSet = New-Object 'System.Collections.Generic.HashSet[string]'
 foreach ($ip in $IocIPs) { [void]$IocIpSet.Add($ip) }
@@ -135,7 +153,10 @@ $IocDomains = @(
     '179.43.175.22.nip.io','888317.xyz','f1push-eino.workers.dev','moneroocean.stream',
     '45-39-198-18.sslip.io','kaquanhao.oss-cn-hongkong.aliyuncs.com','filebin.net/nemesiis2026',
     'downlsrv.com','nemesis-relay.infraestrutura-dab.workers.dev','nemesis-relay.coral-86-2.workers.dev',
-    'td-gate.local','td-tun.local'
+    'td-gate.local','td-tun.local',
+    # Elastic Security Labs, Talos, Huntress (2026-12-10 to 2026-12-15)
+    'localaiphotoshop.com','near-copper-alligator.myfilebase.com','xmr-eu1.nanopool.org','un.info.np',
+    'docushare.b-cdn.net','ai4education.me','files.catbox.moe/0zkly4.ps1','tmpfiles.org/dl/1796874002'
 )
 $IocDomainRegexText = '(' + (($IocDomains | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'
 
@@ -151,10 +172,38 @@ $IocHashes = @{
     'f7ad94dd80c54168eb486024dd143143543c0e930e4d6789d37b49c3d4088579' = 'avkiller_2d.zip'
     '958313a5d79f9746dfc993f86b27f14a5b1afde8828c4ce6b1a250317eb2a93e' = 'FleetAgent V8'
     '49802358d111c1e28a9919f50cc3e42f146381ec27bf3135c32035866ff3f377' = 'PowerShell loader (Cobalt Strike)'
+    # Elastic Security Labs (2026-12-10)
+    'b97191ad4bdd5a681304d037e1d09870dca0a82a7c35f98cdc69b3b53c770410' = 'winhost.exe (WinHost implant)'
+    '42f6ad2519861fa5a4b95ec8bebc6f37c600c6f68acccb1410e0becf990603c7' = 'zoom.exe (dropped payload)'
+    '874821f875cd379afcc8a041aeae03233b1ca38e70ce813f1695253ba9ba3235' = 'agent.exe / logon32.exe'
+    'b42cb4f7c7f085403e2e4fa58df1f5e781807bc13021ea982ba0ecea3e97352f' = 'nxc.exe (NetExec, dual-use)'
+    'd5046cdc58e9defb778d7c2eda85fcabf03d50dfd8f9cefb3b1f5b03fe1718ec' = 'D1.exe'
+    '359da271d6edf327c626a7048780f8eaa30f4df0564da5d905686b8b4afe4d64' = 'D2.exe'
+    '69c51deecd92d7b1be6436d8fd81c49a6e6a6e4298210cf1dd13331647eb63b1' = 'D3.exe'
+    '2f87b0754e7e7dae88e753e29a890d65f0c3edcb6fe688fc97fd8237afb71495' = 'D4.exe'
+    'd68da6f6700869d5bae41a9df9eb88ae2c6d58fa3ca57f527e7d3ee9e8f83bc8' = 'C.exe'
+    '9f43186ff13c5ff299c1b52b7ba1bfb82f7a48c7cd9620c9d66a58b99a565363' = 'S2.exe'
+    # Lupovis (2026-12-10)
+    '473d5386e2b6e22a2d718460dbcb33ae2b58e59864a7d2bec672be3d1f2fd2cf' = 'nc.ps1 (credential stealer, stage two)'
+    # Cisco Talos IOC list (2026-12-10, file names not published)
+    '252e15d1ecbe64f51a634a0ce8903021c7c46ac0cae695f6dd86f298da064541' = 'Talos NemesIIS payload'
+    '2d21e9a8eb5c3ce00c1e24486c2553aedc05797c79b63dd7be259a5f1aa063ef' = 'Talos NemesIIS payload'
+    '74e4899e69fefb32e1655dc637601fbd5b9902cc8e302d437e872017d8ddff09' = 'Talos NemesIIS payload'
+    '8f88e784da8eb0a402c5f4ff9acd384803ed9b6de124f859ffb34863d486c1e4' = 'Talos NemesIIS payload'
+    'b67e9477a0abebe0d9eafdb295c6f085dd8f003f368c138e5529f9e3e728ec6a' = 'Talos NemesIIS payload'
+    'dffb8d9dabf39a4c7acde03b7874cd697293aaa0526be7363fe3c68e1e72b764' = 'Talos NemesIIS payload'
 }
 
 # Markers and commands from payloads (command lines, PowerShell, file content)
-$MarkerRegexText = 'NEMESIIS|NMSXMARK|ENDNMSS|ARTEX-|@@TDHOST@@|@@TDBOOT@@|__TD_DRIVES__|echo HG[0-9a-f]{8}|set /a \d{8}-1|whoami&echo RCE:'
+$MarkerRegexText = 'NEMESIIS|NMSXMARK|ENDNMSS|ARTEX-|@@TDHOST@@|@@TDBOOT@@|__TD_DRIVES__|__NO_WEBCONFIG__|nemesis_part_\d+|DeviceHealth_marker_|echo HG[0-9a-f]{8}|set /a \d{8}-1|whoami&echo RCE:'
+# References to this script and to HOB-TriageCollect-IIS (name, default output folder, 4104 marker).
+# They are removed from a command line before the marker checks, because 'NEMESIIS' also matches
+# 'Invoke-NemesIISIocCheck.ps1'. Without this the script reports its own process as Critical.
+$SelfRefRegexText = 'Invoke-NemesIISIocCheck(\.ps1)?|NemesIIS-IocCheck(-Self)?|HOB-TriageCollect-IIS[\w.-]*'
+# The -OutDir of this run is removed too, so a folder such as E:\NemesIIS does not trigger the marker check
+$SelfRefRegexText += '|' + [regex]::Escape($OutDirFull) + '|' + [regex]::Escape($OutDir)
+# Reading or exporting ASP.NET machine keys (any process, not only w3wp.exe children)
+$KeyAccessRegexText = 'machineKey|validationKey|decryptionKey|AutoGenKey|s_autogenKeys|ValidationKeyInternal|DecryptionKeyInternal|MachineKeySection|\\Crypto\\RSA\\MachineKeys|aspnet_regiis(\.exe)?\s+-pdf?\s'
 # Suspicious paths and commands in tasks, services, Run keys and command lines
 $SuspectPathRegexText = '\\Windows\\Temp\\|\\ProgramData\\[^\\]+\.(exe|ps1|bat|cmd|vbs|hta|dll)|\\ProgramData\\(netsvc|WinHost)\\|\\Users\\Public\\|\\AppData\\(Roaming|Local)\\Microsoft\\EdgeUpdate\\[a-z0-9]{8}\\|EdgeComponentStaging|-enc(odedcommand)?\s|FromBase64String|DownloadString|Net\.WebClient|iex\s*\(|irm\s|iwr\s+-useb|certutil.*-(decode|urlcache)|\\AppData\\Local\\Temp\\'
 
@@ -299,14 +348,18 @@ $WebPatterns = @(
     @{ S = 'High';   N = 'aspnet_webadmin path';                      R = 'aspnet_webadmin' },
     @{ S = 'High';   N = 'cookieless prefix /(X(A))/';                R = '/\(X\(A\)\)/' },
     @{ S = 'High';   N = 'X-Cmd header in payload';                   R = 'X-Cmd' },
+    @{ S = 'High';   N = 'command header in payload (X-C, X-NemesIIS, X-Nemesis-Token)'; R = 'Headers(\(|%28)(%22|")X-C(%22|")|X-NemesIIS|X-Nemesis-Token' },
+    @{ S = 'High';   N = 'machine key name in request';               R = 'validationkey|decryptionkey|autogenkeyv4|s_autogenkeys|MachineKeySection' },
     @{ S = 'High';   N = 'read-back of output file o_xxxxxx.txt';     R = '(/|\\|%5C)o_[A-Za-z0-9]{6}\.txt' },
-    @{ S = 'High';   N = 'known web shell name';                      R = 'default_jsbg\.ashx|inject_memshell|/svc_[A-Za-z0-9]{6}\.aspx|/w[0-9a-fA-F]{8}\.aspx|zz_probe\.txt|\.q7x' },
+    @{ S = 'High';   N = 'known web shell name';                      R = 'default_jsbg\.ashx|inject_memshell|/svc_[A-Za-z0-9]{6}\.aspx|/w[0-9a-fA-F]{8}\.aspx|/_vti_[0-9a-fA-F]{6}\.aspx|/settings_prod_[^/ ]*\.aspx|zz_probe\.txt|poc_nemesiis_rce\.txt|\.q7x' },
     @{ S = 'High';   N = 'quote + line separator (CERT-FR pattern)';  R = '(%E2%80%9[CD]|%EF%BC%82|[\u201C\u201D\uFF02]).*(%E2%80%A[89]|[\u2028\u2029])' },
     @{ S = 'High';   N = 'run of /.../ segments';                     R = '(/\.\.\./){4,}' },
     @{ S = 'Medium'; N = 'WinSxS in path';                            R = 'WinSxS' },
     @{ S = 'Medium'; N = 'Unicode quote or line separator';           R = '%E2%80%9[CD]|%EF%BC%82|%E2%80%A[89]|[\u201C\u201D\uFF02\u2028\u2029]' },
     @{ S = 'Medium'; N = 'health.aspx (known web shell name, can be legitimate)'; R = '/health\.aspx' },
-    @{ S = 'Medium'; N = 'payload/stager name in request';            R = '/nw2?\.exe|/x\.ps1|/1\.ps1|/install-1\.bat|/winhost\.exe|/svhost\.exe|/nc\.ps1|/p-1[58]\.ps1|/u-05\.ps1|/FinalNimAgent\.exe' },
+    @{ S = 'Medium'; N = 'payload/stager name in request';            R = '/nw2?\.exe|/x\.ps1|/1\.ps1|/install-1\.bat|/install\.ps1|/diag\.ps1|/winhost\.exe|/svhost\.exe|/nc\.ps1|/p-\d\d\.ps1|/u-05\.ps1|/FinalNimAgent\.exe|/m(25|63)\.exe|/1hu1\.exe|/v8agent\.exe|/inst\d+\.hta|/runtime\.png' },
+    @{ S = 'Medium'; N = 'cookieless session token /(S(..))/ (legitimate in old apps; seen in exploit variants)'; R = '/\([SAF]\([^)/ ]{1,64}\)\)/' },
+    @{ S = 'Medium'; N = '8.3 short name request (short-name scan or IIS2Bleed probe; check for 206 responses from the same client)'; R = '/[^/ ?]{1,6}~[0-9]\.[A-Za-z0-9]{0,3}( |$|/|\?)' },
     @{ S = 'High';   N = 'IOC domain in request';                     R = $IocDomainRegexText }
 )
 $RegexOpt = [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, Compiled, CultureInvariant'
@@ -433,8 +486,8 @@ if (-not $SkipWebLogs) {
 # ---------------------------------------------------------------------------------------------
 # 3. Files
 # ---------------------------------------------------------------------------------------------
-$HighNameRx = New-Object System.Text.RegularExpressions.Regex('^(o_[A-Za-z0-9]{6}\.txt|nmx_[0-9a-f]{8}\.txt|gp\.exe|nw2?\.exe|svc\.exe|p\.ps1|nm-helper\.exe|svchost\.exe(_\d\.b64)?|s\.b64|ws\.b64|pot\.ps1|hdbnljaf.*|winsvc\.exe|b\.bat|AGHelper_x64\.exe|iis2\.exe|cve\.exe|winhost\.exe|svhost\.exe|v8agent\.exe|avkiller_2d\.zip|config_oegzvp\.tmp|FinalNimAgent\.exe|6666\.msi|sspicli\.dll|winmm\.dll|zz_probe\.txt|default_jsbg\.ashx|inject_memshell\.aspx|p-1[58]\.ps1|u-05\.ps1|nc\.ps1|notepad\+\+\.exe|ths75esvc\.exe|w\.exe|inst.*\.hta|\.dsync_rs\.cache)$', $RegexOpt)
-$MidNameRx  = New-Object System.Text.RegularExpressions.Regex('^(1\.ps1|x\.ps1|KB\d+\.tmp|install-1\.bat|runtime\.png|health\.aspx)$', $RegexOpt)
+$HighNameRx = New-Object System.Text.RegularExpressions.Regex('^(o_[A-Za-z0-9]{6}\.txt|nmx_[0-9a-f]{8}\.txt|gp\.exe|nw2?\.exe|svc\.exe|p\.ps1|nm-helper\.exe|svchost\.exe(_\d\.b64)?|s\.b64|ws\.b64|pot\.ps1|hdbnljaf.*|winsvc\.exe|b\.bat|AGHelper_x64\.exe|iis2\.exe|cve\.exe|winhost\.exe|svhost\.exe|v8agent\.exe|avkiller_2d\.zip|config_oegzvp\.tmp|FinalNimAgent\.exe|6666\.msi|sspicli\.dll|winmm\.dll|zz_probe\.txt|default_jsbg\.ashx|inject_memshell\.aspx|p-1[58]\.ps1|u-05\.ps1|nc\.ps1|notepad\+\+\.exe|ths75esvc\.exe|w\.exe|inst.*\.hta|\.dsync_rs\.cache|poc_nemesiis_rce\.txt|nemesis_part_\d+\.txt|DeviceHealth_marker_.*\.txt|1hu1\.exe|wx\.exe|m25\.exe|m63\.exe|zz\.exe|rns\.exe|ms-render\.exe|whsvc\.bat|whdl_curl\.log|b\.dat|GodPotato.*\.exe|PrintSpoofer.*\.exe|EfsPotato.*\.exe|PrintNotifyPotato.*\.exe|FileEncryptor20\.dll|m15\.dll|nxc\.exe)$', $RegexOpt)
+$MidNameRx  = New-Object System.Text.RegularExpressions.Regex('^(1\.ps1|x\.ps1|KB\d+\.tmp|install-1\.bat|install\.ps1|diag\.ps1|main\.exe|agent\.exe|runtime\.(png|dll)|mswsock\.dll|health\.aspx|shell\.aspx)$', $RegexOpt)
 $ExecExtRx  = New-Object System.Text.RegularExpressions.Regex('\.(exe|dll|ps1|psm1|bat|cmd|vbs|js|hta|msi|b64|aspx|ashx|asmx|scr|tmp|zip)$', $RegexOpt)
 $HashExtRx  = New-Object System.Text.RegularExpressions.Regex('\.(exe|dll|tmp|zip|ashx|aspx|asmx|ps1|msi|hta|bat)$', $RegexOpt)
 
@@ -473,10 +526,12 @@ Invoke-Check '3a Files: Temp, ProgramData, Users\Public, AppData' {
     }
     if (Test-Path -LiteralPath $env:ProgramData) {
         Get-ChildItem -LiteralPath $env:ProgramData -Force -ErrorAction SilentlyContinue | ForEach-Object { $n++; Test-SuspectFile -Item $_ -Area 'ProgramData' }
-        foreach ($sub in 'netsvc', 'WinHost') {
+        foreach ($sub in 'netsvc', 'WinHost', 'b') {
             $p = Join-Path $env:ProgramData $sub
-            if (Test-Path -LiteralPath $p) { Add-Hit 'High' '3 Files' 'known IOC folder' $p 'Miner/implant folder (Kaseya)' }
+            if (Test-Path -LiteralPath $p) { Add-Hit 'High' '3 Files' 'known IOC folder' $p 'Miner/implant/staging folder (Kaseya, Elastic, watchTowr)' }
         }
+        Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter 'DeviceHealth_*' -ErrorAction SilentlyContinue |
+            ForEach-Object { Add-Hit 'High' '3 Files' 'DeviceHealth_<id> staging folder (Sorry ransomware, Huntress)' $_.FullName '' (Format-Utc $_.CreationTimeUtc) }
     }
     if (Test-Path -LiteralPath "$env:windir\Temp\WinHost") { Add-Hit 'High' '3 Files' 'known IOC folder' "$env:windir\Temp\WinHost" 'X-Cmd variant (SANS ISC)' }
     $pub = "$env:SystemDrive\Users\Public"
@@ -516,7 +571,7 @@ Invoke-Check '3b Files: web roots and web.config' {
             $n++
             $f = $_
             $detail = 'size {0} bytes, created {1}, modified {2}' -f $f.Length, (Format-Utc $f.CreationTimeUtc), (Format-Utc $f.LastWriteTimeUtc)
-            if ($HighNameRx.IsMatch($f.Name) -or $f.Name -match '^(svc_[A-Za-z0-9]{6}|w[0-9a-fA-F]{8})\.aspx$' -or $f.Extension -eq '.q7x') {
+            if ($HighNameRx.IsMatch($f.Name) -or $f.Name -match '^(svc_[A-Za-z0-9]{6}|w[0-9a-fA-F]{8}|_vti_[0-9a-fA-F]{6}|settings_prod_.*)\.aspx$' -or $f.Extension -eq '.q7x') {
                 Add-Hit 'High' '3 Files' 'known web shell name in web root' $f.FullName $detail (Format-Utc $f.LastWriteTimeUtc)
                 [void]$HashCandidates.Add($f.FullName)
             } elseif ($webExt.IsMatch($f.Name) -and (Test-New $f)) {
@@ -552,8 +607,8 @@ Invoke-Check '3c Temporary ASP.NET Files and ransomware traces' {
         if (-not (Test-Path -LiteralPath $d)) { continue }
         $depth = 2; if ($d.Length -le 3) { $depth = 0 }
         Get-ChildItem -LiteralPath $d -Recurse -Depth $depth -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -eq 'RECOVERY INFORMATION.txt' -or $_.Extension -eq '.rox' } |
-            ForEach-Object { Add-Hit 'Critical' '3 Files' 'ransomware trace (Mallox)' $_.FullName '' (Format-Utc $_.CreationTimeUtc) }
+            Where-Object { $_.Name -eq 'RECOVERY INFORMATION.txt' -or $_.Extension -in '.rox', '.sorry' } |
+            ForEach-Object { Add-Hit 'Critical' '3 Files' 'ransomware trace (Mallox .rox, Sorry .sorry)' $_.FullName '' (Format-Utc $_.CreationTimeUtc) }
     }
 }
 
@@ -602,8 +657,8 @@ Invoke-Check '4b Scheduled tasks' {
         $acts = @($t.Actions | ForEach-Object { ('{0} {1}' -f $_.Execute, $_.Arguments).Trim() }) -join ' | '
         $loc = $t.TaskPath + $t.TaskName
         $regDate = $null; try { if ($t.Date) { $regDate = [datetime]$t.Date } } catch { }
-        if ($t.TaskName -match '^(WinComponent|WinUpdate|WinWatchdog|npp_\d+)') {
-            Add-Hit 'High' '4 Persistence' 'task name from IOC list (WinComponent/WinUpdate/WinWatchdog/npp_)' $loc $acts (Format-Utc $regDate)
+        if ($t.TaskName -match '^(WinComponent|WinUpdate|WinWatchdog|npp_\d+|WinHostUpdate$|WinHostBoot$|WindowsTask$|UpdateIntegrity$|MicrosoftEdgeUpdateTask[0-9a-fA-F]{4}$)' -or $t.TaskPath -like '\Microsoft\Windows\DeviceHealth\*') {
+            Add-Hit 'High' '4 Persistence' 'task name or folder from IOC list' $loc $acts (Format-Utc $regDate)
         } elseif ($SuspectPathRx.IsMatch($acts)) {
             Add-Hit 'High' '4 Persistence' 'task runs from a suspicious path or with a suspicious command' $loc $acts (Format-Utc $regDate)
         } elseif ($t.TaskName -match 'Edge' -and $acts -and $acts -notmatch 'Program Files') {
@@ -639,7 +694,7 @@ Invoke-Check '4d Run keys and Startup' {
         foreach ($pp in $props.PSObject.Properties) {
             if ($pp.Name -like 'PS*') { continue }
             $val = [string]$pp.Value
-            if ($pp.Name -match '^(WinComponent|WinUpdate)') { Add-Hit 'High' '4 Persistence' 'Run value from IOC list' "$k\$($pp.Name)" $val }
+            if ($pp.Name -match '^(WinComponent|WinUpdate|WinHost$)') { Add-Hit 'High' '4 Persistence' 'Run value from IOC list' "$k\$($pp.Name)" $val }
             elseif ($SuspectPathRx.IsMatch($val)) { Add-Hit 'High' '4 Persistence' 'Run value points to a suspicious path' "$k\$($pp.Name)" $val }
         }
     }
@@ -648,7 +703,7 @@ Invoke-Check '4d Run keys and Startup' {
     foreach ($s in $startups) {
         if (-not (Test-Path -LiteralPath $s)) { continue }
         Get-ChildItem -LiteralPath $s -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_.Name -like 'WinComponent*') { Add-Hit 'High' '4 Persistence' 'Startup shortcut from IOC list' $_.FullName '' (Format-Utc $_.CreationTimeUtc) }
+            if ($_.Name -like 'WinComponent*' -or $_.Name -eq 'MicrosoftEdgeUpdate.cmd') { Add-Hit 'High' '4 Persistence' 'Startup item from IOC list' $_.FullName '' (Format-Utc $_.CreationTimeUtc) }
             elseif (Test-New $_) { Add-Hit 'Medium' '4 Persistence' 'new Startup item since window start' $_.FullName '' (Format-Utc $_.CreationTimeUtc) }
         }
     }
@@ -659,7 +714,7 @@ Invoke-Check '4e Defender exclusions' {
     try { $mp = Get-MpPreference -ErrorAction Stop } catch { Add-Note 'Defender not available (expected when another EDR is in use)'; return }
     foreach ($e in @($mp.ExclusionPath) + @($mp.ExclusionProcess)) {
         if (-not $e -or $e -match 'N/A') { continue }
-        if ($e -match '\\ProgramData|\\Temp|\\Users\\Public|\\inetpub|\\AppData') { Add-Hit 'High' '4 Persistence' 'Defender exclusion on a folder attackers use' $e '' }
+        if ($e -match '\\ProgramData|\\Temp|\\Users\\Public|\\inetpub|\\AppData|comsvcs\.dll') { Add-Hit 'High' '4 Persistence' 'Defender exclusion on a folder attackers use' $e '' }
         else { Add-Hit 'Info' '4 Persistence' 'Defender exclusion (check that it is known)' $e '' }
     }
 }
@@ -688,7 +743,23 @@ Invoke-Check '4f IIS modules and handlers' {
 $ChildHighRx = New-Object System.Text.RegularExpressions.Regex('\\(cmd|powershell|pwsh|whoami|hostname|ipconfig|certutil|findstr|curl|reg|net|net1|schtasks|systeminfo|tasklist|netstat|nltest|mshta|rundll32|regsvr32|wscript|cscript|bitsadmin|python|pythonw|route|quser|query)\.exe$', $RegexOpt)
 $ChildMidRx  = New-Object System.Text.RegularExpressions.Regex('\\(csc|vbc|cvtres)\.exe$', $RegexOpt)
 $CmdMarkerRx = New-Object System.Text.RegularExpressions.Regex($MarkerRegexText + '|AutoGenKeys|machineKey|' + $IocIpRegexText + '|' + $IocDomainRegexText, $RegexOpt)
+$SelfRefRx   = New-Object System.Text.RegularExpressions.Regex($SelfRefRegexText, $RegexOpt)
+$KeyAccessRx = New-Object System.Text.RegularExpressions.Regex($KeyAccessRegexText, $RegexOpt)
 $StartLocal  = $Since.ToLocalTime()
+
+# Command line with references to this script (and HOB-TriageCollect-IIS) removed, for marker matching
+function Get-CmdForMatch([string]$CmdLine) {
+    if (-not $CmdLine) { return '' }
+    return $SelfRefRx.Replace($CmdLine, '')
+}
+# Marker and machine key checks on a command line from any process (4688, Sysmon 1, live)
+function Test-CmdLine {
+    param([string]$Image, [string]$CmdLine, [string]$Source, [string]$Time)
+    $c = Get-CmdForMatch $CmdLine
+    if (-not $c) { return }
+    if ($c -match $MarkerRegexText) { Add-Hit 'Critical' "$Source" 'NemesIIS marker in command line' $Image $CmdLine $Time }
+    elseif ($KeyAccessRx.IsMatch($c)) { Add-Hit 'High' "$Source" 'command line reads or exports ASP.NET machine keys (findstr, reg query, aspnet_regiis, reflection); check who ran it' $Image $CmdLine $Time }
+}
 
 function Test-W3wpChild {
     param([string]$Parent, [string]$Child, [string]$CmdLine, [string]$Source, $Time)
@@ -696,7 +767,7 @@ function Test-W3wpChild {
     $t = Format-Utc $Time
     # php-cgi is a normal FastCGI child; conhost and WerFault are noise
     if ($Child -match '\\php-cgi\.exe$|\\conhost\.exe$|\\WerFault\.exe$') { return }
-    if ($CmdLine -and $CmdMarkerRx.IsMatch($CmdLine)) { Add-Hit 'Critical' "5 Events ($Source)" 'w3wp.exe started a process with a NemesIIS marker, machineKey or IOC' $Child $CmdLine $t }
+    if ($CmdLine -and $CmdMarkerRx.IsMatch((Get-CmdForMatch $CmdLine))) { Add-Hit 'Critical' "5 Events ($Source)" 'w3wp.exe started a process with a NemesIIS marker, machineKey or IOC' $Child $CmdLine $t }
     elseif ($ChildHighRx.IsMatch($Child)) { Add-Hit 'Critical' "5 Events ($Source)" 'w3wp.exe started a shell or reconnaissance tool' $Child $CmdLine $t }
     elseif ($ChildMidRx.IsMatch($Child)) { Add-Hit 'Medium' "5 Events ($Source)" 'w3wp.exe started a compiler (vbc/csc): normal after deployment or restart, otherwise an exploit trace' $Child $CmdLine $t }
     else { Add-Hit 'High' "5 Events ($Source)" 'w3wp.exe started an unexpected process' $Child $CmdLine $t }
@@ -710,7 +781,7 @@ if (-not $SkipEvents) {
         foreach ($e in $ev4688) {
             $d = Get-EventData $e
             Test-W3wpChild -Parent $d['ParentProcessName'] -Child $d['NewProcessName'] -CmdLine $d['CommandLine'] -Source '4688' -Time $e.TimeCreated
-            if ($d['CommandLine'] -and $d['CommandLine'] -match $MarkerRegexText) { Add-Hit 'Critical' '5 Events (4688)' 'NemesIIS marker in command line' $d['NewProcessName'] $d['CommandLine'] (Format-Utc $e.TimeCreated) }
+            if ($d['ParentProcessName'] -notmatch '\\w3wp\.exe$') { Test-CmdLine -Image $d['NewProcessName'] -CmdLine $d['CommandLine'] -Source '5 Events (4688)' -Time (Format-Utc $e.TimeCreated) }
         }
         if ($ev4688.Count -gt 0 -and -not ($ev4688 | Select-Object -First 50 | Where-Object { (Get-EventData $_)['CommandLine'] })) {
             Add-Coverage '4688 contains no command lines (policy "Include command line in process creation events" is off).'
@@ -752,6 +823,7 @@ if (-not $SkipEvents) {
         foreach ($e in @(Get-EventsSafe @{ LogName = $log; Id = 1; StartTime = $StartLocal })) {
             $d = Get-EventData $e
             Test-W3wpChild -Parent $d['ParentImage'] -Child $d['Image'] -CmdLine $d['CommandLine'] -Source 'Sysmon 1' -Time $e.TimeCreated
+            if ($d['ParentImage'] -notmatch '\\w3wp\.exe$') { Test-CmdLine -Image $d['Image'] -CmdLine $d['CommandLine'] -Source '5 Events (Sysmon 1)' -Time (Format-Utc $e.TimeCreated) }
         }
         foreach ($e in @(Get-EventsSafe @{ LogName = $log; Id = 11; StartTime = $StartLocal })) {
             $d = Get-EventData $e
@@ -802,7 +874,7 @@ if (-not $SkipEvents) {
             $all = ($parts | ForEach-Object { $_.Text }) -join "`n"
             $path = ($parts | Where-Object { $_.Path } | Select-Object -First 1).Path
             # Skip this script's own script blocks
-            if ($all.Contains($ScriptMarker) -or ($path -match 'Invoke-NemesIISIocCheck')) { $skipped++; continue }
+            if ($all.Contains($ScriptMarker) -or ($path -match 'Invoke-NemesIISIocCheck|HOB-TriageCollect-IIS')) { $skipped++; continue }
             $t = Format-Utc ($parts[0].Time)
             $m = $highRx.Match($all)
             if ($m.Success) {
@@ -829,6 +901,8 @@ Invoke-Check '6 Processes, connections, DNS cache' {
     $w3wpIds = @($procs | Where-Object { $_.Name -eq 'w3wp.exe' } | ForEach-Object { $_.ProcessId })
     Add-Note ("w3wp.exe running: {0}" -f $w3wpIds.Count)
     foreach ($p in $procs) {
+        # Skip this script's own process
+        if ($p.ProcessId -eq $PID) { continue }
         $exe = [string]$p.ExecutablePath
         if ($w3wpIds -contains $p.ParentProcessId) {
             Test-W3wpChild -Parent '\w3wp.exe' -Child $exe -CmdLine ([string]$p.CommandLine) -Source 'live' -Time ([datetime]::Now)
@@ -838,7 +912,7 @@ Invoke-Check '6 Processes, connections, DNS cache' {
         } elseif ($exe -and $SuspectPathRx.IsMatch($exe)) {
             Add-Hit 'High' '6 Live' 'process running from a suspicious path' $exe ([string]$p.CommandLine)
         }
-        if ($p.CommandLine -and $p.CommandLine -match $MarkerRegexText) { Add-Hit 'Critical' '6 Live' 'NemesIIS marker in command line of running process' $exe ([string]$p.CommandLine) }
+        if ($p.CommandLine -and (Get-CmdForMatch ([string]$p.CommandLine)) -match $MarkerRegexText) { Add-Hit 'Critical' '6 Live' 'NemesIIS marker in command line of running process' $exe ([string]$p.CommandLine) }
     }
     try {
         $conns = @(Get-NetTCPConnection -ErrorAction Stop | Where-Object { $_.RemoteAddress -and $IocIpSet.Contains($_.RemoteAddress) })
@@ -856,6 +930,64 @@ Invoke-Check '6 Processes, connections, DNS cache' {
         }
         Add-Coverage 'DNS cache and connections only show the state since the last restart.'
     } catch { Add-Note 'Get-DnsClientCache not available' }
+}
+
+# ---------------------------------------------------------------------------------------------
+# 7. machineKey and Exchange
+# ---------------------------------------------------------------------------------------------
+Invoke-Check '7a machineKey configuration (no values)' {
+    # Records where a <machineKey> is configured and whether the keys are explicit or auto-generated.
+    # Key values are never read into the output. Stolen keys stay valid after patching; only rotation helps.
+    $cfgs = New-Object System.Collections.Generic.List[object]
+    foreach ($fw in 'Framework', 'Framework64') {
+        foreach ($n in 'machine.config', 'web.config') {
+            $p = Join-Path $env:windir "Microsoft.NET\$fw\v4.0.30319\Config\$n"
+            if (Test-Path -LiteralPath $p) { $cfgs.Add((Get-Item -LiteralPath $p -Force)) }
+        }
+    }
+    foreach ($root in $WebRoots) {
+        Get-ChildItem -LiteralPath $root -Recurse -File -Force -Filter 'web.config' -ErrorAction SilentlyContinue | ForEach-Object { $cfgs.Add($_) }
+    }
+    $explicit = 0; $auto = 0
+    foreach ($c in $cfgs) {
+        $txt = Get-Content -LiteralPath $c.FullName -Raw -ErrorAction SilentlyContinue
+        $mk = [regex]::Match([string]$txt, '<machineKey\b[^>]*>', 'IgnoreCase').Value
+        if (-not $mk) { continue }
+        $valFixed = $mk -match 'validationKey\s*=\s*"(?!AutoGenerate)[^"]+"'
+        $decFixed = $mk -match 'decryptionKey\s*=\s*"(?!AutoGenerate)[^"]+"'
+        $how = 'AutoGenerate'
+        if ($valFixed -or $decFixed) { $how = 'explicit keys'; $explicit++ } else { $auto++ }
+        $detail = "validationKey explicit={0}, decryptionKey explicit={1}, modified {2} UTC (values not recorded)" -f $valFixed, $decFixed, (Format-Utc $c.LastWriteTimeUtc)
+        Add-Hit 'Info' '7 machineKey' ("<machineKey> element found: {0}" -f $how) $c.FullName $detail (Format-Utc $c.LastWriteTimeUtc)
+    }
+    # Auto-generated keys of app pool identities are stored per SID under this key (values are not read)
+    $agk = 'HKLM:\SOFTWARE\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys'
+    $sids = @(Get-ChildItem -LiteralPath $agk -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
+    Add-Note ("{0} config file(s) checked, {1} with explicit keys, {2} with AutoGenerate; AutoGenKeys entries in HKLM: {3}" -f $cfgs.Count, $explicit, $auto, $sids.Count)
+    if ($explicit -eq 0) {
+        Add-Hit 'Info' '7 machineKey' 'no explicit machine keys: applications use auto-generated keys' $agk ("AutoGenKeys SIDs: {0}. Setting <machineKey> back to AutoGenerate does not create a new key. To rotate, set new explicit keys or remove the stored auto-generated keys for the app pool identities, then restart." -f ($sids -join ', '))
+    }
+}
+
+Invoke-Check '7b Exchange' {
+    $setup = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\ExchangeServer\v15\Setup' -ErrorAction SilentlyContinue
+    if (-not $setup -or -not $setup.MsiInstallPath) { Add-Note 'Exchange not installed'; return }
+    $exPath = [string]$setup.MsiInstallPath
+    $ver = '{0}.{1}.{2}.{3}' -f $setup.MsiProductMajor, $setup.MsiProductMinor, $setup.MsiBuildMajor, $setup.MsiBuildMinor
+    Add-Hit 'Info' '7 Exchange' 'Exchange server: OWA, ECP, EWS and ActiveSync run on ASP.NET and are reachable targets' $exPath ("version $ver. Their web.config files are a known target of credential stealers (machine keys). Rotate machine keys after patching.")
+    $dirs = @('FrontEnd\HttpProxy\owa', 'FrontEnd\HttpProxy\ecp', 'FrontEnd\HttpProxy\ews', 'FrontEnd\HttpProxy\sync', 'FrontEnd\HttpProxy\mapi',
+              'FrontEnd\HttpProxy\autodiscover', 'FrontEnd\HttpProxy\rpc', 'FrontEnd\HttpProxy\PowerShell',
+              'ClientAccess\Owa', 'ClientAccess\ecp', 'ClientAccess\exchweb\ews', 'ClientAccess\Sync', 'ClientAccess\mapi', 'ClientAccess\Autodiscover', 'ClientAccess\PowerShell-Proxy')
+    $n = 0
+    foreach ($d in $dirs) {
+        $wc = Join-Path (Join-Path $exPath $d) 'web.config'
+        $f = Get-Item -LiteralPath $wc -Force -ErrorAction SilentlyContinue
+        if (-not $f) { continue }
+        $n++
+        if (Test-New $f) { Add-Hit 'Medium' '7 Exchange' 'Exchange web.config modified since window start (compare with CU/SU installs and own changes)' $f.FullName '' (Format-Utc $f.LastWriteTimeUtc) }
+    }
+    Add-Note ("Exchange $ver, {0} front-end/back-end web.config files checked" -f $n)
+    Add-Coverage 'Exchange: IIS logs can be very large (narrow with -LogsSince). HttpProxy logs under <Exchange>\Logging\HttpProxy are not searched.'
 }
 
 # ---------------------------------------------------------------------------------------------
